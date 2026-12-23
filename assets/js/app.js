@@ -1,5 +1,29 @@
 const io_ = io(), D = {}; let S, me = localStorage.user, tab = "Auction", end = 0, seen;
 const $ = id => document.getElementById(id);
+
+// Sound: Web Audio lets sounds overlap, loops without gaps, and controls volume on iPhones too.
+const VOL = { idle: 0.03, live: 0.4, button: 1, sold: 1 }; // change loudness here (0 to 1)
+const ctx = new (window.AudioContext || window.webkitAudioContext)(), buffers = {};
+const bed = ctx.createGain(); bed.gain.value = VOL.idle; bed.connect(ctx.destination);
+function source(name, out) { const s = ctx.createBufferSource(); s.buffer = buffers[name]; s.connect(out); s.start(); return s; }
+function play(name) {
+  // a click may still be unlocking audio, but other sounds must not queue up while audio is blocked
+  if (!buffers[name] || (name !== "button" && ctx.state !== "running")) return;
+  const g = ctx.createGain(); g.gain.value = VOL[name]; g.connect(ctx.destination); source(name, g);
+}
+function bedVolume(v) { bed.gain.cancelScheduledValues(ctx.currentTime); bed.gain.setTargetAtTime(v, ctx.currentTime, 0.1); }
+for (const [name, file] of Object.entries({ auction: "auction", button: "button", sold: "sold_GYNP5ZNZ" }))
+  fetch(`/assets/audio/${file}.mp3`).then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+    .then(data => ctx.decodeAudioData(data))
+    .then(b => { buffers[name] = b; if (name === "auction") source(name, bed).loop = true; })
+    .catch(e => console.error("Sound failed to load:", file, e));
+// browsers block audio until the user interacts with the page
+for (const type of ["click", "keydown", "touchend"])
+  document.addEventListener(type, () => ctx.state !== "running" && ctx.resume(), true);
+document.addEventListener("click", e => e.target.closest("button") && play("button"), true);
+const soldCount = s => s.matches.reduce((n, m) => n + m.players.filter(p => p.status === "sold").length, 0);
+let soldSeen = null; // null until the first state, so old sales stay silent
+io_.on("disconnect", () => soldSeen = null);
 const h = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const val = (id, d = "") => h(D[id] ?? d);
 const field = (id, ph, d) => `<input id="${id}" placeholder="${ph}" value="${val(id, d)}">`;
@@ -11,7 +35,12 @@ io_.on("connect", () => localStorage.token && login({ token: localStorage.token 
 io_.on("logout", out);
 let watching = 0;
 io_.on("watching", n => { watching = n; if ($("watch")) $("watch").textContent = n; });
-io_.on("state", s => { S = s; const m = cur(); end = Date.now() + (m?.left ?? 0); draw(); });
+io_.on("state", s => {
+  S = s; const m = cur(); end = Date.now() + (m?.left ?? 0);
+  const sold = soldCount(s); if (soldSeen !== null && sold > soldSeen) play("sold"); soldSeen = sold;
+  bedVolume(m?.status === "live" ? VOL.live : VOL.idle);
+  draw();
+});
 document.addEventListener("input", e => D[e.target.id] = e.target.value);
 const cur = () => S.matches.find(m => m.status === "live" || m.status === "paused");
 function squads(m) { return `<div class="teams">${m.teams.map(t => { const w = m.players.filter(p => p.team === t), spent = w.reduce((a, p) => a + p.price, 0);
